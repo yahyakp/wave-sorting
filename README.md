@@ -1,49 +1,67 @@
-# Time-Series Clustering Application
+# Time-Series Clustering Toolbox
 
-Interactive data analysis application for clustering time-series measurements using PCA dimensionality reduction and DBSCAN clustering, with real-time parameter tuning via a Gradio web interface.
+Advanced clustering application with wavelet preprocessing, PCA/Kernel PCA, UMAP, and multiple clustering algorithms (DBSCAN, MiniBatch KMeans, Spectral Clustering, HDBSCAN).
 
 ## Features
 
-- **Multiple Data Sources:** Load pre-generated example data, generate new synthetic data, or upload custom datasets
-- **PCA Dimensionality Reduction:** Configurable variance threshold and maximum PC constraints
-- **DBSCAN Clustering:** Tunable epsilon and min_samples parameters for flexible clustering
+- **Wavelet Preprocessing:** CWT and DWT with multiple wavelet families (Morlet, Mexican Hat, Haar, Daubechies, etc.)
+- **Dimensionality Reduction:** Linear PCA, Kernel PCA (RBF, Polynomial, Sigmoid), and UMAP
+- **Multiple Clustering Algorithms:**
+  - DBSCAN (density-based)
+  - MiniBatch KMeans (partitioning-based)
+  - Spectral Clustering (graph-based)
+  - HDBSCAN (hierarchical density-based)
 - **Interactive Visualizations:**
-  - PC space scatter plot (PC1 vs PC2) with cluster coloring
-  - Time-series overlay plot showing all trials colored by cluster
-  - Scree plot displaying explained variance per component
-- **Real-time Parameter Tuning:** Adjust parameters and immediately see updated results
-- **Robust Error Handling:** Comprehensive validation with clear error messages
+  - UMAP/PC scatter plots with proper axis labels
+  - Pairplots with seaborn KDE on diagonal and corner=True
+  - Time-series overlay plots colored by cluster
+  - Cluster-specific time-series plots
+- **Real-time Parameter Tuning:** Dynamic controls that show/hide based on selected methods
+- **Advanced Settings:** Customize parameter ranges for all methods
 
 ## Requirements
 
-- Python 3.11
-- UV package manager (for environment and dependency management)
+- Python 3.11 or higher
+- **Either** UV package manager **or** Conda (instructions for both below)
 
 ## Installation
 
-### 1. Clone or Download the Project
+### Option 1: Using Conda (Recommended for most users)
 
 ```bash
-cd /path/to/wave_sorting
+# Clone the repository
+git clone https://github.com/YOUR_USERNAME/wave_sorting.git
+cd wave_sorting
+
+# Create conda environment
+conda env create -f environment.yml
+
+# Activate environment
+conda activate wave-sorting
+
+# Run the application
+python app.py
 ```
 
-### 2. Sync Dependencies with UV
-
-The project includes:
-- `pyproject.toml` - Modern Python project configuration
-- `.python-version` - Specifies Python 3.11
-
-UV will automatically use Python 3.11 and install all dependencies:
+### Option 2: Using UV (if you have UV installed)
 
 ```bash
-# One command to set up everything
+# Clone the repository
+git clone https://github.com/YOUR_USERNAME/wave_sorting.git
+cd wave_sorting
+
+# Install dependencies with UV
 uv sync
 
 # If uv is not in PATH, use full path:
 ~/.local/bin/uv sync
+
+# Run the application
+uv run python app.py
+# Or: ~/.local/bin/uv run python app.py
 ```
 
-This automatically installs:
+**Dependencies installed:**
 - numpy (≥1.24.0)
 - pandas (≥2.0.0)
 - scikit-learn (≥1.3.0)
@@ -52,6 +70,9 @@ This automatically installs:
 - seaborn (≥0.12.0)
 - plotly (≥5.14.0)
 - gradio (≥4.0.0)
+- umap-learn (≥0.5.3)
+- pywavelets (≥1.4.0)
+- hdbscan (≥0.8.33)
 
 ## Usage
 
@@ -224,7 +245,40 @@ wave_sorting/
 
 ## Troubleshooting
 
-### Issue: "UV command not found"
+### Conda-Specific Issues
+
+**Issue: "Port 7860 already in use"**
+
+**Solution:** Kill the existing process:
+```bash
+# On Mac/Linux:
+lsof -i :7860 | grep LISTEN | awk '{print $2}' | xargs kill
+
+# On Windows:
+netstat -ano | findstr :7860
+taskkill /PID <PID_NUMBER> /F
+```
+
+**Issue: "Conda environment conflicts"**
+
+**Solution:** Remove and recreate environment:
+```bash
+conda env remove -n wave-sorting
+conda env create -f environment.yml
+conda activate wave-sorting
+```
+
+**Issue: "Package not found in conda channels"**
+
+**Solution:** Some packages might need pip within conda:
+```bash
+conda activate wave-sorting
+pip install hdbscan  # or any other missing package
+```
+
+### UV-Specific Issues
+
+**Issue: "UV command not found"**
 
 **Solution:** UV is typically installed at `~/.local/bin/uv`. Use the full path:
 ```bash
@@ -237,10 +291,16 @@ Or permanently add to PATH in your shell config (`~/.bashrc` or `~/.zshrc`):
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-### Issue: "Example data file not found"
+### General Issues
+
+**Issue: "Example data file not found"**
 
 **Solution:** Generate the example data file:
 ```bash
+# With conda:
+python data_generation.py
+
+# With UV:
 uv run python data_generation.py
 ```
 
