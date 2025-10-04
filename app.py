@@ -24,6 +24,9 @@ from pipeline import (
     run_kernel_pca,
     run_umap,
     run_dbscan,
+    run_minibatch_kmeans,
+    run_spectral_clustering,
+    run_hdbscan,
     create_pc_scatter_plot,
     create_timeseries_overlay,
     create_scree_plot,
@@ -134,9 +137,18 @@ def run_clustering_pipeline(
     umap_n_neighbors: int,
     umap_min_dist: float,
     umap_metric: str,
-    # DBSCAN
+    # Clustering method and parameters
+    clustering_method: str,
     eps: float,
-    min_samples: int,
+    dbscan_min_samples: int,
+    kmeans_n_clusters: int,
+    kmeans_batch_size: int,
+    kmeans_max_iter: int,
+    spectral_n_clusters: int,
+    spectral_affinity: str,
+    spectral_gamma: float,
+    hdbscan_min_cluster_size: int,
+    hdbscan_min_samples: int,
     # Visualization
     pairplot_max_pcs: int,
     selected_clusters: List[int]
@@ -151,7 +163,7 @@ def run_clustering_pipeline(
     timeseries_selected : Plotly figure (selected clusters only)
     scree_plot : Plotly figure (if linear PCA used, else None)
     pca_info : str
-    dbscan_info : str
+    clustering_info : str
     status_log : str
     """
     global current_data
@@ -256,36 +268,67 @@ def run_clustering_pipeline(
         else:
             clustering_data = pc_data_for_clustering
 
-        # STEP 5: DBSCAN Clustering
-        log_messages.append("🔄 Running DBSCAN...")
-        labels = run_dbscan(clustering_data, eps=eps, min_samples=min_samples)
+        # STEP 5: Clustering
+        if clustering_method == "DBSCAN":
+            log_messages.append(f"🔄 Running DBSCAN (eps={eps}, min_samples={dbscan_min_samples})...")
+            labels = run_dbscan(clustering_data, eps=eps, min_samples=dbscan_min_samples)
+            n_clusters = len(set(labels)) - (1 if -1 in labels else 0)
+            n_noise = list(labels).count(-1)
+            clustering_info = f"✅ DBSCAN Complete\nClusters: {n_clusters}\nNoise points: {n_noise}"
+            log_messages.append(f"✅ DBSCAN: {n_clusters} clusters, {n_noise} noise points")
+            if n_clusters == 0:
+                log_messages.append("⚠️ All points are noise. Try decreasing eps or min_samples.")
+            elif n_clusters == 1:
+                log_messages.append("⚠️ Only 1 cluster found.")
 
-        n_clusters = len(set(labels)) - (1 if -1 in labels else 0)
-        n_noise = list(labels).count(-1)
+        elif clustering_method == "MiniBatch KMeans":
+            log_messages.append(f"🔄 Running MiniBatch KMeans (n_clusters={kmeans_n_clusters})...")
+            labels = run_minibatch_kmeans(clustering_data, n_clusters=kmeans_n_clusters,
+                                         batch_size=kmeans_batch_size, max_iter=kmeans_max_iter)
+            n_clusters = kmeans_n_clusters
+            clustering_info = f"✅ MiniBatch KMeans Complete\nClusters: {n_clusters}"
+            log_messages.append(f"✅ MiniBatch KMeans: {n_clusters} clusters")
 
-        dbscan_info = (
-            f"✅ DBSCAN Complete\n"
-            f"Clusters: {n_clusters}\n"
-            f"Noise points: {n_noise}"
-        )
-        log_messages.append(f"✅ DBSCAN: {n_clusters} clusters, {n_noise} noise points")
+        elif clustering_method == "Spectral Clustering":
+            log_messages.append(f"🔄 Running Spectral Clustering (n_clusters={spectral_n_clusters})...")
+            labels = run_spectral_clustering(clustering_data, n_clusters=spectral_n_clusters,
+                                            affinity=spectral_affinity, gamma=spectral_gamma)
+            n_clusters = spectral_n_clusters
+            clustering_info = f"✅ Spectral Clustering Complete\nClusters: {n_clusters}"
+            log_messages.append(f"✅ Spectral Clustering: {n_clusters} clusters")
 
-        # Warnings
-        if n_clusters == 0:
-            log_messages.append("⚠️ All points are noise. Try decreasing eps or min_samples.")
-        elif n_clusters == 1:
-            log_messages.append("⚠️ Only 1 cluster found. Consider adjusting parameters.")
+        else:  # HDBSCAN
+            log_messages.append(f"🔄 Running HDBSCAN (min_cluster_size={hdbscan_min_cluster_size})...")
+            labels = run_hdbscan(clustering_data, min_cluster_size=hdbscan_min_cluster_size,
+                                min_samples=hdbscan_min_samples)
+            n_clusters = len(set(labels)) - (1 if -1 in labels else 0)
+            n_noise = list(labels).count(-1)
+            clustering_info = f"✅ HDBSCAN Complete\nClusters: {n_clusters}\nNoise points: {n_noise}"
+            log_messages.append(f"✅ HDBSCAN: {n_clusters} clusters, {n_noise} noise points")
 
         # STEP 6: Visualization
         log_messages.append("🔄 Generating visualizations...")
 
         # Main plot: UMAP scatter or PC pairplot
         if use_umap:
-            main_plot = create_pc_scatter_plot(umap_embedding, labels)
+            main_plot = create_pc_scatter_plot(
+                umap_embedding,
+                labels,
+                x_label="UMAP1",
+                y_label="UMAP2",
+                title="UMAP Clustering"
+            )
             log_messages.append("✅ UMAP scatter plot created")
         else:
-            main_plot = create_pairplot(pc_data, labels, max_pcs=pairplot_max_pcs)
-            log_messages.append(f"✅ Pairplot created ({pairplot_max_pcs} PCs)")
+            # Determine prefix based on PCA method
+            prefix = "kPC" if pca_method == "Kernel PCA" else "PC"
+            main_plot = create_pairplot(
+                pc_data,
+                labels,
+                max_pcs=pairplot_max_pcs,
+                pc_prefix=prefix
+            )
+            log_messages.append(f"✅ Pairplot created ({pairplot_max_pcs} {prefix}s)")
 
         # Time series plots
         timeseries_all = create_timeseries_overlay(current_data, labels)
@@ -309,7 +352,7 @@ def run_clustering_pipeline(
 
         status_log = "\n".join(log_messages)
 
-        return main_plot, timeseries_all, timeseries_selected, scree_fig, pca_info, dbscan_info, status_log
+        return main_plot, timeseries_all, timeseries_selected, scree_fig, pca_info, clustering_info, status_log
 
     except Exception as e:
         import traceback
@@ -323,9 +366,9 @@ def run_clustering_pipeline(
 with gr.Blocks(title="Time-Series Clustering", theme=gr.themes.Soft()) as demo:
 
     gr.Markdown("""
-    # 🌊 Time-Series Clustering Application
-    
-    Advanced clustering with wavelet preprocessing, PCA/Kernel PCA, UMAP, and DBSCAN
+    # 🌊 Time-Series Clustering Toolbox
+
+    Advanced clustering with wavelet preprocessing, PCA/Kernel PCA, UMAP, and multiple clustering algorithms
     """)
 
     with gr.Row():
@@ -372,10 +415,18 @@ with gr.Blocks(title="Time-Series Clustering", theme=gr.themes.Soft()) as demo:
                             umap_neighbors_min = gr.Number(value=5, label="n_neighbors Min", precision=0)
                             umap_neighbors_max = gr.Number(value=50, label="n_neighbors Max", precision=0)
 
-                            gr.Markdown("**DBSCAN Settings**")
-                            eps_min = gr.Number(value=0.1, label="eps Min")
-                            eps_max = gr.Number(value=8.0, label="eps Max")
-                            eps_step = gr.Number(value=0.1, label="eps Step")
+                            gr.Markdown("**Clustering Settings**")
+                            # DBSCAN
+                            eps_min = gr.Number(value=0.1, label="DBSCAN eps Min")
+                            eps_max = gr.Number(value=8.0, label="DBSCAN eps Max")
+                            eps_step = gr.Number(value=0.1, label="DBSCAN eps Step")
+
+                            # KMeans/Spectral
+                            kmeans_n_clusters_max = gr.Number(value=20, label="KMeans/Spectral n_clusters Max", precision=0)
+                            kmeans_batch_size_max = gr.Number(value=500, label="KMeans batch_size Max", precision=0)
+
+                            # HDBSCAN
+                            hdbscan_min_cluster_size_max = gr.Number(value=20, label="HDBSCAN min_cluster_size Max", precision=0)
 
                     apply_ranges_button = gr.Button("✅ Apply Range Settings", variant="secondary", size="sm")
                     range_status = gr.Textbox(label="Settings Status", interactive=False, lines=1, value="Default ranges active")
@@ -414,10 +465,31 @@ with gr.Blocks(title="Time-Series Clustering", theme=gr.themes.Soft()) as demo:
             umap_min_dist = gr.Slider(minimum=0.0, maximum=1.0, value=0.1, step=0.05, label="min_dist", visible=False)
             umap_metric = gr.Dropdown(choices=["euclidean", "manhattan", "cosine"], value="euclidean", label="Metric", visible=False)
 
-                # SECTION E: DBSCAN
-            gr.Markdown("---\n## 🎯 DBSCAN")
-            eps_slider = gr.Slider(minimum=0.1, maximum=8.0, value=0.5, step=0.1, label="eps")
-            min_samples_slider = gr.Slider(minimum=2, maximum=10, value=3, step=1, label="min_samples")
+                # SECTION E: Clustering Method
+            gr.Markdown("---\n## 🎯 Clustering Algorithm")
+            clustering_method = gr.Radio(
+                choices=["DBSCAN", "MiniBatch KMeans", "Spectral Clustering", "HDBSCAN"],
+                value="DBSCAN",
+                label="Select Clustering Method"
+            )
+
+            # DBSCAN parameters
+            eps_slider = gr.Slider(minimum=0.1, maximum=8.0, value=0.5, step=0.1, label="eps", visible=True)
+            dbscan_min_samples = gr.Slider(minimum=2, maximum=10, value=3, step=1, label="min_samples", visible=True)
+
+            # MiniBatch KMeans parameters
+            kmeans_n_clusters = gr.Slider(minimum=2, maximum=20, value=3, step=1, label="n_clusters", visible=False)
+            kmeans_batch_size = gr.Slider(minimum=10, maximum=500, value=100, step=10, label="batch_size", visible=False)
+            kmeans_max_iter = gr.Slider(minimum=50, maximum=500, value=100, step=50, label="max_iter", visible=False)
+
+            # Spectral Clustering parameters
+            spectral_n_clusters = gr.Slider(minimum=2, maximum=20, value=3, step=1, label="n_clusters", visible=False)
+            spectral_affinity = gr.Dropdown(choices=["rbf", "nearest_neighbors"], value="rbf", label="affinity", visible=False)
+            spectral_gamma = gr.Number(value=1.0, label="gamma (for rbf)", visible=False)
+
+            # HDBSCAN parameters
+            hdbscan_min_cluster_size = gr.Slider(minimum=2, maximum=20, value=5, step=1, label="min_cluster_size", visible=False)
+            hdbscan_min_samples = gr.Slider(minimum=1, maximum=10, value=3, step=1, label="min_samples", visible=False)
 
                 # SECTION F: Visualization
             gr.Markdown("---\n## 📊 Visualization")
@@ -462,12 +534,43 @@ with gr.Blocks(title="Time-Series Clustering", theme=gr.themes.Soft()) as demo:
     def update_umap_visibility(use_umap):
         return [gr.update(visible=use_umap)] * 3
 
-    def update_cluster_selector(pca_info, dbscan_info):
+    def update_clustering_controls(method):
+        """Show/hide clustering parameters based on selected method"""
+        if method == "DBSCAN":
+            return [
+                gr.update(visible=True), gr.update(visible=True),  # DBSCAN: eps, min_samples
+                gr.update(visible=False), gr.update(visible=False), gr.update(visible=False),  # KMeans
+                gr.update(visible=False), gr.update(visible=False), gr.update(visible=False),  # Spectral
+                gr.update(visible=False), gr.update(visible=False)  # HDBSCAN
+            ]
+        elif method == "MiniBatch KMeans":
+            return [
+                gr.update(visible=False), gr.update(visible=False),  # DBSCAN
+                gr.update(visible=True), gr.update(visible=True), gr.update(visible=True),  # KMeans
+                gr.update(visible=False), gr.update(visible=False), gr.update(visible=False),  # Spectral
+                gr.update(visible=False), gr.update(visible=False)  # HDBSCAN
+            ]
+        elif method == "Spectral Clustering":
+            return [
+                gr.update(visible=False), gr.update(visible=False),  # DBSCAN
+                gr.update(visible=False), gr.update(visible=False), gr.update(visible=False),  # KMeans
+                gr.update(visible=True), gr.update(visible=True), gr.update(visible=True),  # Spectral
+                gr.update(visible=False), gr.update(visible=False)  # HDBSCAN
+            ]
+        else:  # HDBSCAN
+            return [
+                gr.update(visible=False), gr.update(visible=False),  # DBSCAN
+                gr.update(visible=False), gr.update(visible=False), gr.update(visible=False),  # KMeans
+                gr.update(visible=False), gr.update(visible=False), gr.update(visible=False),  # Spectral
+                gr.update(visible=True), gr.update(visible=True)  # HDBSCAN
+            ]
+
+    def update_cluster_selector(pca_info, clustering_info):
         """Update cluster selector choices based on clustering results"""
         try:
-            # Parse number of clusters from dbscan_info
-            if "Clusters:" in dbscan_info:
-                n_clusters_line = [line for line in dbscan_info.split('\n') if 'Clusters:' in line][0]
+            # Parse number of clusters from clustering_info
+            if "Clusters:" in clustering_info:
+                n_clusters_line = [line for line in clustering_info.split('\n') if 'Clusters:' in line][0]
                 n_clusters = int(n_clusters_line.split(':')[1].strip())
                 choices = [f"Cluster {i}" for i in range(n_clusters)] + ["Noise (-1)"]
                 return gr.update(choices=choices, value=[])
@@ -477,7 +580,8 @@ with gr.Blocks(title="Time-Series Clustering", theme=gr.themes.Soft()) as demo:
 
     def update_slider_ranges(cwt_min, cwt_max, dwt_max, pca_var_min, pca_var_max, pca_max_pcs,
                             kpca_min, kpca_max, kpca_gamma, kpca_deg, umap_min, umap_max,
-                            eps_min_val, eps_max_val, eps_step_val):
+                            eps_min_val, eps_max_val, eps_step_val,
+                            kmeans_n_max, kmeans_batch_max, hdbscan_cluster_max):
         """Update all slider ranges based on advanced settings"""
         return [
             gr.update(minimum=int(cwt_min), maximum=int(cwt_max)),  # cwt_scale_max slider
@@ -488,7 +592,11 @@ with gr.Blocks(title="Time-Series Clustering", theme=gr.themes.Soft()) as demo:
             gr.update(minimum=0, maximum=float(kpca_gamma)),  # kpca_gamma (Number input)
             gr.update(minimum=2, maximum=int(kpca_deg)),  # kpca_degree
             gr.update(minimum=int(umap_min), maximum=int(umap_max)),  # umap_n_neighbors
-            gr.update(minimum=float(eps_min_val), maximum=float(eps_max_val), step=float(eps_step_val))  # eps_slider
+            gr.update(minimum=float(eps_min_val), maximum=float(eps_max_val), step=float(eps_step_val)),  # eps_slider
+            gr.update(minimum=2, maximum=int(kmeans_n_max)),  # kmeans_n_clusters
+            gr.update(minimum=10, maximum=int(kmeans_batch_max)),  # kmeans_batch_size
+            gr.update(minimum=2, maximum=int(kmeans_n_max)),  # spectral_n_clusters
+            gr.update(minimum=2, maximum=int(hdbscan_cluster_max))  # hdbscan_min_cluster_size
         ]
 
     def handle_load_data(choice, file):
@@ -519,6 +627,11 @@ with gr.Blocks(title="Time-Series Clustering", theme=gr.themes.Soft()) as demo:
                      outputs=[variance_slider, max_pcs_slider, kpca_n_components, kpca_kernel, kpca_gamma, kpca_degree, kpca_coef0])
     use_umap_checkbox.change(fn=update_umap_visibility, inputs=[use_umap_checkbox],
                              outputs=[umap_n_neighbors, umap_min_dist, umap_metric])
+    clustering_method.change(fn=update_clustering_controls, inputs=[clustering_method],
+                            outputs=[eps_slider, dbscan_min_samples,
+                                   kmeans_n_clusters, kmeans_batch_size, kmeans_max_iter,
+                                   spectral_n_clusters, spectral_affinity, spectral_gamma,
+                                   hdbscan_min_cluster_size, hdbscan_min_samples])
     load_button.click(fn=handle_load_data, inputs=[data_source, upload_file], outputs=[data_status, data_info])
 
     # Apply range settings
@@ -529,11 +642,13 @@ with gr.Blocks(title="Time-Series Clustering", theme=gr.themes.Soft()) as demo:
             pca_variance_min, pca_variance_max, pca_max_pcs_limit,
             kpca_components_min, kpca_components_max, kpca_gamma_max, kpca_degree_max,
             umap_neighbors_min, umap_neighbors_max,
-            eps_min, eps_max, eps_step
+            eps_min, eps_max, eps_step,
+            kmeans_n_clusters_max, kmeans_batch_size_max, hdbscan_min_cluster_size_max
         ],
         outputs=[
             cwt_scale_max_slider, dwt_level, variance_slider, max_pcs_slider,
-            kpca_n_components, kpca_gamma, kpca_degree, umap_n_neighbors, eps_slider
+            kpca_n_components, kpca_gamma, kpca_degree, umap_n_neighbors, eps_slider,
+            kmeans_n_clusters, kmeans_batch_size, spectral_n_clusters, hdbscan_min_cluster_size
         ]
     ).then(
         fn=lambda: "✅ Ranges updated successfully!",
@@ -547,7 +662,10 @@ with gr.Blocks(title="Time-Series Clustering", theme=gr.themes.Soft()) as demo:
             preprocess_method, cwt_wavelet, cwt_scale_max_slider, dwt_wavelet, dwt_level,
             pca_method, variance_slider, max_pcs_slider, kpca_n_components, kpca_kernel, kpca_gamma, kpca_degree, kpca_coef0,
             use_umap_checkbox, umap_n_neighbors, umap_min_dist, umap_metric,
-            eps_slider, min_samples_slider,
+            clustering_method, eps_slider, dbscan_min_samples,
+            kmeans_n_clusters, kmeans_batch_size, kmeans_max_iter,
+            spectral_n_clusters, spectral_affinity, spectral_gamma,
+            hdbscan_min_cluster_size, hdbscan_min_samples,
             pairplot_max_pcs, cluster_selector
         ],
         outputs=[main_plot, timeseries_all_plot, timeseries_selected_plot, scree_plot, pca_info_box, dbscan_info_box, status_log_box]

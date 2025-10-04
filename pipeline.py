@@ -10,13 +10,18 @@ import logging
 from typing import Tuple, Optional, List
 from sklearn.decomposition import PCA, KernelPCA
 from sklearn.preprocessing import StandardScaler
-from sklearn.cluster import DBSCAN
+from sklearn.cluster import DBSCAN, MiniBatchKMeans, SpectralClustering
 import plotly.graph_objects as go
 import plotly.express as px
 from plotly.subplots import make_subplots
 import pandas as pd
 import umap
 import pywt
+import hdbscan
+import seaborn as sns
+import matplotlib.pyplot as plt
+from io import BytesIO
+import base64
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -334,19 +339,133 @@ def run_dbscan(
     return labels
 
 
-def create_pc_scatter_plot(
+def run_minibatch_kmeans(
     pc_data: np.ndarray,
-    labels: np.ndarray
-) -> go.Figure:
+    n_clusters: int = 3,
+    batch_size: int = 100,
+    max_iter: int = 100
+) -> np.ndarray:
     """
-    Create interactive scatter plot of PC1 vs PC2 colored by cluster.
+    Apply MiniBatch K-Means clustering to PC-transformed data.
 
     Parameters
     ----------
     pc_data : np.ndarray
         Data in PC space, shape (n_trials, n_pcs)
+    n_clusters : int, default=3
+        Number of clusters
+    batch_size : int, default=100
+        Size of mini batches
+    max_iter : int, default=100
+        Maximum number of iterations
+
+    Returns
+    -------
     labels : np.ndarray
         Cluster labels for each trial
+    """
+    logger.info(f"Running MiniBatch K-Means with n_clusters={n_clusters}, batch_size={batch_size}")
+
+    clustering = MiniBatchKMeans(n_clusters=n_clusters, batch_size=batch_size, max_iter=max_iter, random_state=42)
+    labels = clustering.fit_predict(pc_data)
+
+    logger.info(f"MiniBatch K-Means found {n_clusters} clusters")
+
+    return labels
+
+
+def run_spectral_clustering(
+    pc_data: np.ndarray,
+    n_clusters: int = 3,
+    affinity: str = 'rbf',
+    gamma: float = 1.0
+) -> np.ndarray:
+    """
+    Apply Spectral Clustering to PC-transformed data.
+
+    Parameters
+    ----------
+    pc_data : np.ndarray
+        Data in PC space, shape (n_trials, n_pcs)
+    n_clusters : int, default=3
+        Number of clusters
+    affinity : str, default='rbf'
+        Affinity kernel ('rbf', 'nearest_neighbors')
+    gamma : float, default=1.0
+        Kernel coefficient for rbf
+
+    Returns
+    -------
+    labels : np.ndarray
+        Cluster labels for each trial
+    """
+    logger.info(f"Running Spectral Clustering with n_clusters={n_clusters}, affinity={affinity}")
+
+    clustering = SpectralClustering(n_clusters=n_clusters, affinity=affinity, gamma=gamma, random_state=42)
+    labels = clustering.fit_predict(pc_data)
+
+    logger.info(f"Spectral Clustering found {n_clusters} clusters")
+
+    return labels
+
+
+def run_hdbscan(
+    pc_data: np.ndarray,
+    min_cluster_size: int = 5,
+    min_samples: int = 3
+) -> np.ndarray:
+    """
+    Apply HDBSCAN clustering to PC-transformed data.
+
+    Parameters
+    ----------
+    pc_data : np.ndarray
+        Data in PC space, shape (n_trials, n_pcs)
+    min_cluster_size : int, default=5
+        Minimum size of clusters
+    min_samples : int, default=3
+        Number of samples in neighborhood for core points
+
+    Returns
+    -------
+    labels : np.ndarray
+        Cluster labels for each trial. Noise points have label -1.
+    """
+    logger.info(f"Running HDBSCAN with min_cluster_size={min_cluster_size}, min_samples={min_samples}")
+
+    clustering = hdbscan.HDBSCAN(min_cluster_size=min_cluster_size, min_samples=min_samples)
+    labels = clustering.fit_predict(pc_data)
+
+    n_clusters = len(set(labels)) - (1 if -1 in labels else 0)
+    n_noise = list(labels).count(-1)
+
+    logger.info(f"HDBSCAN found {n_clusters} clusters and {n_noise} noise points")
+
+    return labels
+
+
+def create_pc_scatter_plot(
+    pc_data: np.ndarray,
+    labels: np.ndarray,
+    x_label: str = "PC1",
+    y_label: str = "PC2",
+    title: str = "Clustering Result"
+) -> go.Figure:
+    """
+    Create interactive scatter plot colored by cluster.
+
+    Parameters
+    ----------
+    pc_data : np.ndarray
+        Data in 2D space, shape (n_trials, 2)
+    labels : np.ndarray
+        Cluster labels for each trial
+    x_label : str
+        Label for x-axis (default: "PC1")
+    y_label : str
+        Label for y-axis (default: "PC2")
+    title : str
+        Plot title (default: "Clustering Result")
 
     Returns
     -------
@@ -391,16 +510,16 @@ def create_pc_scatter_plot(
                 line=dict(width=1, color='white')
             ),
             customdata=trial_indices[mask],
-            hovertemplate='<b>Trial %{customdata}</b><br>' +
-                          'PC1: %{x:.3f}<br>' +
-                          'PC2: %{y:.3f}<br>' +
+            hovertemplate=f'<b>Trial %{{customdata}}</b><br>' +
+                          f'{x_label}: %{{x:.3f}}<br>' +
+                          f'{y_label}: %{{y:.3f}}<br>' +
                           f'{label_name}<extra></extra>'
         ))
 
     fig.update_layout(
-        title="DBSCAN Clustering in PC Space (PC1 vs PC2)",
-        xaxis_title="PC1",
-        yaxis_title="PC2",
+        title=title,
+        xaxis_title=x_label,
+        yaxis_title=y_label,
         hovermode='closest',
         template='plotly_white',
         width=800,
@@ -588,7 +707,8 @@ def create_scree_plot(
 def create_pairplot(
     pc_data: np.ndarray,
     labels: np.ndarray,
-    max_pcs: int = 5
+    max_pcs: int = 5,
+    pc_prefix: str = "PC"
 ) -> go.Figure:
     """
     Create pairplot of PCs with KDE on diagonal and scatter plots on off-diagonal.
@@ -601,6 +721,8 @@ def create_pairplot(
         Cluster labels for each trial
     max_pcs : int, default=5
         Maximum number of PCs to include in pairplot
+    pc_prefix : str, default="PC"
+        Prefix for component labels (e.g., "PC" or "kPC")
 
     Returns
     -------
@@ -638,7 +760,7 @@ def create_pairplot(
     # Prepare data
     df = pd.DataFrame(
         pc_data[:, :n_pcs_to_plot],
-        columns=[f'PC{i+1}' for i in range(n_pcs_to_plot)]
+        columns=[f'{pc_prefix}{i+1}' for i in range(n_pcs_to_plot)]
     )
     df['cluster'] = labels
 
@@ -648,30 +770,57 @@ def create_pairplot(
             if col > row:  # Upper triangle - leave empty (corner=True)
                 continue
 
-            pc_y = f'PC{row+1}'
-            pc_x = f'PC{col+1}'
+            pc_y = f'{pc_prefix}{row+1}'
+            pc_x = f'{pc_prefix}{col+1}'
 
-            if row == col:  # Diagonal - KDE plots
+            if row == col:  # Diagonal - KDE plots using seaborn
                 for label in unique_labels:
                     mask = labels == label
                     data_subset = pc_data[mask, row]
+
+                    if len(data_subset) < 2:
+                        continue
+
                     label_name = f"Cluster {label}" if label != -1 else "Noise"
 
-                    # Create histogram approximation of KDE
-                    fig.add_trace(
-                        go.Histogram(
-                            x=data_subset,
-                            name=label_name,
-                            marker_color=color_map[label],
-                            opacity=0.6,
-                            nbinsx=20,
-                            histnorm='probability density',
-                            showlegend=(row == 0 and col == 0),
-                            legendgroup=label_name
-                        ),
-                        row=row+1,
-                        col=col+1
-                    )
+                    # Create KDE using seaborn
+                    try:
+                        # Use seaborn to compute KDE
+                        x_range = np.linspace(data_subset.min(), data_subset.max(), 200)
+                        kde_values = sns.kdeplot(x=data_subset, cut=0, gridsize=200).get_lines()[0].get_data()
+                        plt.close()  # Close the matplotlib figure
+
+                        fig.add_trace(
+                            go.Scatter(
+                                x=kde_values[0],
+                                y=kde_values[1],
+                                mode='lines',
+                                name=label_name,
+                                line=dict(color=color_map[label], width=2),
+                                fill='tozeroy',
+                                fillcolor=color_map[label].replace(')', ', 0.3)').replace('rgb', 'rgba') if 'rgb' in color_map[label] else color_map[label],
+                                showlegend=(row == 0 and col == 0),
+                                legendgroup=label_name
+                            ),
+                            row=row+1,
+                            col=col+1
+                        )
+                    except:
+                        # Fallback to histogram if KDE fails
+                        fig.add_trace(
+                            go.Histogram(
+                                x=data_subset,
+                                name=label_name,
+                                marker_color=color_map[label],
+                                opacity=0.6,
+                                nbinsx=20,
+                                histnorm='probability density',
+                                showlegend=(row == 0 and col == 0),
+                                legendgroup=label_name
+                            ),
+                            row=row+1,
+                            col=col+1
+                        )
             else:  # Off-diagonal - scatter plots
                 for label in unique_labels:
                     mask = labels == label
@@ -697,9 +846,9 @@ def create_pairplot(
 
             # Update axes labels (only on edges)
             if col == 0:
-                fig.update_yaxes(title_text=f'PC{row+1}', row=row+1, col=col+1)
+                fig.update_yaxes(title_text=f'{pc_prefix}{row+1}', row=row+1, col=col+1)
             if row == n_pcs_to_plot - 1:
-                fig.update_xaxes(title_text=f'PC{col+1}', row=row+1, col=col+1)
+                fig.update_xaxes(title_text=f'{pc_prefix}{col+1}', row=row+1, col=col+1)
 
     # Update overall layout
     fig.update_layout(
