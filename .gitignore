@@ -50,3 +50,12 @@ env/
 
 # UV
 .uv/
+
+# Environment variables (contains secrets)
+.env
+
+# Backup files
+*_backup.py
+*_before_*.py
+*.bak
+*.backup
